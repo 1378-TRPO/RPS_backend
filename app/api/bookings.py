@@ -1,15 +1,16 @@
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import and_, insert, literal, select
+from sqlalchemy import and_, insert, literal, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.dependencies import require_roles
 from app.db.session import get_db
-from app.models import Booking, Service, User, UserRole, Vehicle
+from app.models import Booking, BookingStatus, Service, User, UserRole, Vehicle
 from app.models.booking import BOOKING_SLOT_CONSTRAINT, UTCDateTime
 from app.schemas.auth import ErrorResponse
 from app.schemas.booking import BookingCreate, BookingResponse
@@ -144,3 +145,55 @@ def list_bookings(user: CurrentClient, db: DBSession) -> list[BookingResponse]:
         .order_by(Booking.starts_at, Booking.id)
     )
     return [BookingResponse.from_booking(booking) for booking in db.scalars(statement)]
+
+
+@router.post(
+    "/{booking_id}/cancel",
+    summary="Отменить свою запись на обслуживание",
+    description=(
+        "По UUID отменяет свою будущую запись со статусом pending или confirmed и освобождает "
+        "слот. Запись и данные услуги на момент бронирования сохраняются в истории. Повторный "
+        "вызов для cancelled возвращает ту же запись, в том числе после времени её начала."
+    ),
+    responses={
+        404: {"model": ErrorResponse, "description": "Собственная запись с таким UUID не найдена"},
+        409: {
+            "model": ErrorResponse,
+            "description": "Запись уже началась или недоступна для отмены",
+        },
+    },
+)
+def cancel_booking(booking_id: UUID, user: CurrentClient, db: DBSession) -> BookingResponse:
+    owned_booking = (Booking.id == booking_id, Booking.client_id == user.id)
+    statement = (
+        update(Booking)
+        .where(
+            *owned_booking,
+            Booking.status.in_((BookingStatus.PENDING, BookingStatus.CONFIRMED)),
+            Booking.starts_at > datetime.now(UTC),
+        )
+        .values(status=BookingStatus.CANCELLED)
+        .returning(Booking)
+        .execution_options(populate_existing=True)
+    )
+    booking = db.scalars(statement).one_or_none()
+    if booking is None:
+        existing = db.scalar(
+            select(Booking).where(*owned_booking).execution_options(populate_existing=True)
+        )
+        if existing is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Booking not found")
+        if existing.status == BookingStatus.CANCELLED:
+            return BookingResponse.from_booking(existing)
+        if existing.starts_at <= datetime.now(UTC):
+            raise HTTPException(status.HTTP_409_CONFLICT, "Booking start time has passed")
+        raise HTTPException(status.HTTP_409_CONFLICT, "Booking cannot be cancelled in this status")
+
+    # A concurrent transaction can hold the booking row past its start time.
+    if booking.starts_at <= datetime.now(UTC):
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Booking start time has passed")
+
+    result = BookingResponse.from_booking(booking)
+    db.commit()
+    return result
