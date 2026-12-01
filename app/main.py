@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 
 from app.api.auth import router as auth_router
+from app.api.booking_slots import router as booking_slots_router
 from app.api.bookings import router as bookings_router
 from app.api.health import router as health_router
 from app.api.manager_services import router as manager_services_router
@@ -23,6 +24,7 @@ def create_app() -> FastAPI:
     application.include_router(services_router)
     application.include_router(manager_services_router)
     application.include_router(bookings_router)
+    application.include_router(booking_slots_router)
     return application
 
 

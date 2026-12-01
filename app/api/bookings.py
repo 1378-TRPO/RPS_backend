@@ -13,6 +13,7 @@ from app.models import Booking, Service, User, UserRole, Vehicle
 from app.models.booking import BOOKING_SLOT_CONSTRAINT, UTCDateTime
 from app.schemas.auth import ErrorResponse
 from app.schemas.booking import BookingCreate, BookingResponse
+from app.services.booking_slots import has_booking_conflict
 
 router = APIRouter(
     prefix="/bookings",
@@ -85,7 +86,11 @@ def create_booking(data: BookingCreate, user: CurrentClient, db: DBSession) -> B
             literal(ends_at, type_=UTCDateTime()),
         )
         .join_from(Vehicle, Service, and_(*active_service))
-        .where(*owned_vehicle, Service.duration_minutes == duration)
+        .where(
+            *owned_vehicle,
+            Service.duration_minutes == duration,
+            ~has_booking_conflict(data.starts_at, ends_at),
+        )
         .with_for_update(read=True, of=(Vehicle, Service))
     )
     columns = (
