@@ -10,10 +10,12 @@ from zoneinfo import ZoneInfo
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, delete, event, func, select
 from sqlalchemy.orm import Session
 
+from app.api import bookings as booking_api
 from app.core.config import (
     AuthSettings,
     BookingScheduleSettings,
@@ -133,6 +135,7 @@ def test_bookings_are_client_only(
     assert client.get("/bookings/me", headers=auth).status_code == expected
     params = {"service_id": payload["service_id"], "date": payload["starts_at"][:10]}
     assert client.get("/booking-slots", headers=auth, params=params).status_code == expected
+    assert client.post(f"/bookings/{uuid4()}/cancel", headers=auth).status_code == expected
     assert db.scalar(select(func.count()).select_from(Booking)) == 0
 
 
@@ -245,9 +248,22 @@ def booking_race_engine(engine: Engine, tmp_path: Path) -> Iterator[Engine]:
         file_engine.dispose()
 
 
+@pytest.fixture
+def booking_race_app(booking_race_engine: Engine, auth_settings: AuthSettings) -> FastAPI:
+    def override_db() -> Iterator[Session]:
+        with Session(booking_race_engine) as db:
+            yield db
+
+    application = create_app()
+    application.dependency_overrides[get_db] = override_db
+    application.dependency_overrides[get_auth_settings] = lambda: auth_settings
+    return application
+
+
 @pytest.mark.parametrize("offset_minutes", [0, 15])
 def test_overlapping_requests_have_one_winner(
     booking_race_engine: Engine,
+    booking_race_app: FastAPI,
     auth_settings: AuthSettings,
     starts_at: datetime,
     offset_minutes: int,
@@ -260,13 +276,6 @@ def test_overlapping_requests_have_one_winner(
         db.commit()
     owner_ids = [owner.id for owner in owners]
 
-    def override_db() -> Iterator[Session]:
-        with Session(engine) as db:
-            yield db
-
-    application = create_app()
-    application.dependency_overrides[get_db] = override_db
-    application.dependency_overrides[get_auth_settings] = lambda: auth_settings
     both_writing = Barrier(2, timeout=10)
 
     def synchronize_insert(connection, cursor, statement, parameters, context, executemany):
@@ -276,7 +285,7 @@ def test_overlapping_requests_have_one_winner(
     def post(index: int) -> int:
         start = starts_at + timedelta(minutes=offset_minutes * index)
         start = start.astimezone(timezone(timedelta(hours=3 * index)))
-        with TestClient(application) as test_client:
+        with TestClient(booking_race_app) as test_client:
             response = test_client.post(
                 "/bookings",
                 headers=headers(owners[index], auth_settings),
@@ -310,9 +319,15 @@ def test_openapi_documents_booking_operations(client: TestClient) -> None:
     schema = client.get("/openapi.json").json()
     post = schema["paths"]["/bookings"]["post"]
     get = schema["paths"]["/bookings/me"]["get"]
-    assert post["security"] == get["security"] == [{"HTTPBearer": []}]
+    cancel = schema["paths"]["/bookings/{booking_id}/cancel"]["post"]
+    assert post["security"] == get["security"] == cancel["security"] == [{"HTTPBearer": []}]
     assert {"201", "401", "403", "404", "409", "422"} <= post["responses"].keys()
     assert {"200", "401", "403"} <= get["responses"].keys()
+    assert {"200", "401", "403", "404", "409", "422"} <= cancel["responses"].keys()
+    assert "requestBody" not in cancel
+    assert cancel["parameters"][0]["schema"]["format"] == "uuid"
+    response_schema = cancel["responses"]["200"]["content"]["application/json"]["schema"]
+    assert response_schema["$ref"] == "#/components/schemas/BookingResponse"
     models = schema["components"]["schemas"]
     assert set(models["BookingCreate"]["required"]) == {"vehicle_id", "service_id", "starts_at"}
     assert not models["BookingCreate"]["additionalProperties"]
@@ -538,3 +553,202 @@ def test_openapi_documents_booking_slots(client: TestClient) -> None:
         "starts_at": "date-time",
         "ends_at": "date-time",
     }
+
+
+@pytest.mark.parametrize("initial_status", [BookingStatus.PENDING, BookingStatus.CONFIRMED])
+def test_cancel_future_booking_preserves_history_and_releases_slot(
+    client: TestClient,
+    db: Session,
+    booking_request: tuple[dict[str, str], dict[str, str]],
+    slot_day: str,
+    initial_status: BookingStatus,
+) -> None:
+    auth, payload = booking_request
+    starts = f"{slot_day}T10:00:00+03:00"
+    payload = payload | {"starts_at": starts}
+    post = client.post("/bookings", headers=auth, json=payload)
+    assert post.status_code == 201
+    original = post.json()
+    cancel_path = f"/bookings/{original['id']}/cancel"
+
+    record = db.get(Booking, UUID(original["id"]))
+    assert record is not None
+    record.status = initial_status
+    record.updated_at = datetime(2020, 1, 1, tzinfo=UTC)
+    service = db.get(Service, record.service_id)
+    assert service is not None
+    service.name = "Renamed"
+    service.price = Decimal("2000.00")
+    service.duration_minutes = 75
+    db.commit()
+
+    params = {"service_id": payload["service_id"], "date": slot_day}
+    blocked = client.get("/booking-slots", headers=auth, params=params)
+    assert blocked.status_code == 200
+    assert starts not in {slot["starts_at"] for slot in blocked.json()}
+
+    cancelled_response = client.post(cancel_path, headers=auth)
+    assert cancelled_response.status_code == 200
+    cancelled = cancelled_response.json()
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["updated_at"] != "2020-01-01T00:00:00Z"
+    assert cancelled | {"status": original["status"], "updated_at": original["updated_at"]} == (
+        original
+    )
+    assert client.get("/bookings/me", headers=auth).json() == [cancelled]
+
+    repeated = client.post(cancel_path, headers=auth)
+    assert repeated.status_code == 200
+    assert repeated.json() == cancelled
+
+    available = client.get("/booking-slots", headers=auth, params=params)
+    assert available.status_code == 200
+    assert {"starts_at": starts, "ends_at": f"{slot_day}T11:15:00+03:00"} in available.json()
+    rebooked = client.post("/bookings", headers=auth, json=payload)
+    assert rebooked.status_code == 201
+    assert rebooked.json()["id"] != original["id"]
+    history = client.get("/bookings/me", headers=auth).json()
+    assert len(history) == 2
+    assert cancelled in history
+
+
+def test_cancel_booking_hides_foreign_and_unknown_bookings(
+    client: TestClient,
+    db: Session,
+    auth_settings: AuthSettings,
+    booking_request: tuple[dict[str, str], dict[str, str]],
+) -> None:
+    auth, payload = booking_request
+    created = client.post("/bookings", headers=auth, json=payload)
+    assert created.status_code == 201
+    booking = created.json()
+
+    other_auth = headers(make_user(db), auth_settings)
+    foreign = client.post(
+        f"/bookings/{booking['id']}/cancel",
+        headers=other_auth,
+        json={"client_id": booking["client_id"]},
+    )
+    unknown = client.post(f"/bookings/{uuid4()}/cancel", headers=auth)
+    assert foreign.status_code == unknown.status_code == 404
+    assert foreign.json() == unknown.json() == {"detail": "Booking not found"}
+
+    malformed = client.post("/bookings/not-a-uuid/cancel", headers=auth)
+    assert malformed.status_code == 422
+    assert malformed.json()["detail"][0]["loc"] == ["path", "booking_id"]
+    assert client.get("/bookings/me", headers=auth).json() == [booking]
+
+
+@pytest.mark.parametrize("booking_status", list(BookingStatus))
+def test_cancel_elapsed_booking_only_returns_already_cancelled_history(
+    client: TestClient,
+    db: Session,
+    booking_request: tuple[dict[str, str], dict[str, str]],
+    booking_status: BookingStatus,
+) -> None:
+    auth, payload = booking_request
+    created = client.post("/bookings", headers=auth, json=payload)
+    assert created.status_code == 201
+    booking = db.get(Booking, UUID(created.json()["id"]))
+    assert booking is not None
+    booking.starts_at = datetime.now(UTC) - timedelta(minutes=10)
+    booking.ends_at = booking.starts_at + timedelta(minutes=booking.service_duration_minutes)
+    booking.status = booking_status
+    booking.updated_at = booking.starts_at - timedelta(days=1)
+    db.commit()
+
+    before = client.get("/bookings/me", headers=auth).json()
+    response = client.post(f"/bookings/{booking.id}/cancel", headers=auth)
+    if booking_status == BookingStatus.CANCELLED:
+        assert response.status_code == 200
+        assert response.json() == before[0]
+    else:
+        assert response.status_code == 409
+        assert response.json() == {"detail": "Booking start time has passed"}
+    assert client.get("/bookings/me", headers=auth).json() == before
+
+
+def test_cancel_rolls_back_if_booking_starts_while_updating(
+    client: TestClient,
+    booking_request: tuple[dict[str, str], dict[str, str]],
+    starts_at: datetime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    auth, payload = booking_request
+    created = client.post("/bookings", headers=auth, json=payload)
+    assert created.status_code == 201
+    booking = created.json()
+    clock = iter((starts_at - timedelta(seconds=1), starts_at))
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(clock).astimezone(tz)
+
+    monkeypatch.setattr(booking_api, "datetime", FrozenDateTime)
+    response = client.post(f"/bookings/{booking['id']}/cancel", headers=auth)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Booking start time has passed"}
+    assert client.get("/bookings/me", headers=auth).json() == [booking]
+
+
+def test_concurrent_cancellations_return_the_same_booking(
+    booking_race_engine: Engine,
+    booking_race_app: FastAPI,
+    auth_settings: AuthSettings,
+    starts_at: datetime,
+) -> None:
+    engine = booking_race_engine
+    with Session(engine, expire_on_commit=False) as db:
+        owner = make_user(db)
+        vehicle = make_vehicle(db, owner)
+        service = make_service(db)
+        db.commit()
+    auth = headers(owner, auth_settings)
+
+    both_writing = Barrier(2, timeout=10)
+
+    def synchronize_update(connection, cursor, statement, parameters, context, executemany):
+        if statement.startswith("UPDATE bookings"):
+            both_writing.wait()
+
+    try:
+        with TestClient(booking_race_app) as test_client:
+            created = test_client.post(
+                "/bookings",
+                headers=auth,
+                json={
+                    "vehicle_id": str(vehicle.id),
+                    "service_id": str(service.id),
+                    "starts_at": starts_at.isoformat(),
+                },
+            )
+        assert created.status_code == 201
+        cancel_path = f"/bookings/{created.json()['id']}/cancel"
+
+        def cancel() -> tuple[int, dict]:
+            with TestClient(booking_race_app) as test_client:
+                response = test_client.post(cancel_path, headers=auth)
+                return response.status_code, response.json()
+
+        event.listen(engine, "before_cursor_execute", synchronize_update)
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(cancel)
+                second = pool.submit(cancel)
+                status_code, cancelled = first.result()
+                assert status_code == 200
+                assert second.result() == (200, cancelled)
+        finally:
+            event.remove(engine, "before_cursor_execute", synchronize_update)
+
+        assert cancelled["status"] == "cancelled"
+        with TestClient(booking_race_app) as test_client:
+            assert test_client.get("/bookings/me", headers=auth).json() == [cancelled]
+    finally:
+        with Session(engine) as db:
+            db.execute(delete(Booking).where(Booking.client_id == owner.id))
+            db.execute(delete(Vehicle).where(Vehicle.id == vehicle.id))
+            db.execute(delete(Service).where(Service.id == service.id))
+            db.execute(delete(User).where(User.id == owner.id))
+            db.commit()
