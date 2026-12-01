@@ -6,7 +6,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, select, text
 
-from app.models import Service
+from app.models import Booking, Service
 
 
 def test_migration_upgrade_downgrade_and_upgrade(tmp_path: Path) -> None:
@@ -69,11 +69,48 @@ def test_services_migration_defaults_and_downgrade(tmp_path: Path) -> None:
             assert record["created_at"] == record["updated_at"]
             assert record["created_at"] is not None
 
-            command.check(config)
             command.downgrade(config, "0003")
             tables = set(inspect(connection).get_table_names())
             assert "services" not in tables
             assert {"users", "vehicles"} <= tables
+            command.upgrade(config, "head")
+            command.check(config)
+    finally:
+        engine.dispose()
+
+
+def test_booking_migration_upgrade_and_downgrade(tmp_path: Path) -> None:
+    engine = create_engine(f"sqlite:///{tmp_path / 'booking_migration.db'}")
+    try:
+        with engine.begin() as connection:
+            config = Config("alembic.ini")
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0004")
+            assert "bookings" not in inspect(connection).get_table_names()
+
+            command.upgrade(config, "head")
+            schema = inspect(connection)
+            assert schema.get_pk_constraint("bookings")["constrained_columns"] == ["id"]
+            columns = {column["name"]: column for column in schema.get_columns("bookings")}
+            assert set(columns) == set(Booking.__table__.columns.keys())
+            assert columns["status"]["default"] == "'pending'"
+            assert columns["mechanic_id"]["nullable"]
+            assert not columns["client_id"]["nullable"]
+            assert {
+                (tuple(key["constrained_columns"]), key["referred_table"])
+                for key in schema.get_foreign_keys("bookings")
+            } == {
+                (("client_id",), "users"),
+                (("mechanic_id",), "users"),
+                (("vehicle_id",), "vehicles"),
+                (("service_id",), "services"),
+            }
+            command.check(config)
+
+            command.downgrade(config, "0004")
+            tables = set(inspect(connection).get_table_names())
+            assert "bookings" not in tables
+            assert {"users", "vehicles", "services"} <= tables
             command.upgrade(config, "head")
             command.check(config)
     finally:

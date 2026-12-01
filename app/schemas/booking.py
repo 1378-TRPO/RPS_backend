@@ -1,0 +1,80 @@
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Self
+from uuid import UUID
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_serializer, field_validator
+
+from app.models import Booking, BookingStatus
+from app.schemas.vehicle import VehicleResponse
+
+
+class BookingCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    service_id: UUID
+    vehicle_id: UUID
+    starts_at: AwareDatetime = Field(
+        description="Будущее время начала в ISO 8601 с Z или смещением UTC.",
+        examples=["2030-07-12T10:00:00+03:00"],
+    )
+
+    @field_validator("starts_at", mode="before")
+    @classmethod
+    def require_iso_datetime_string(cls, value: object) -> str:
+        if not isinstance(value, str) or "T" not in value.upper():
+            raise ValueError("An ISO 8601 datetime string with a timezone is required")
+        return value
+
+    @field_validator("starts_at")
+    @classmethod
+    def normalize_start(cls, value: datetime) -> datetime:
+        try:
+            return value.astimezone(UTC)
+        except OverflowError as error:
+            raise ValueError("Start time is outside the supported UTC range") from error
+
+
+class BookingServiceSnapshot(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID = Field(validation_alias="service_id")
+    name: str = Field(validation_alias="service_name")
+    price: Decimal = Field(
+        validation_alias="service_price",
+        description="Цена при записи. Десятичная строка с двумя знаками после точки.",
+        examples=["1250.50"],
+    )
+    duration_minutes: int = Field(validation_alias="service_duration_minutes")
+
+    @field_serializer("price", when_used="json")
+    def serialize_price(self, price: Decimal) -> str:
+        return format(price, ".2f")
+
+
+class BookingResponse(BaseModel):
+    id: UUID
+    client_id: UUID
+    vehicle: VehicleResponse
+    service: BookingServiceSnapshot = Field(description="Данные услуги на момент записи.")
+    starts_at: AwareDatetime
+    ends_at: AwareDatetime
+    status: BookingStatus
+    mechanic_id: UUID | None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+
+    @classmethod
+    def from_booking(cls, booking: Booking) -> Self:
+        return cls(
+            id=booking.id,
+            client_id=booking.client_id,
+            vehicle=VehicleResponse.model_validate(booking.vehicle),
+            service=BookingServiceSnapshot.model_validate(booking),
+            starts_at=booking.starts_at,
+            ends_at=booking.ends_at,
+            status=booking.status,
+            mechanic_id=booking.mechanic_id,
+            created_at=booking.created_at,
+            updated_at=booking.updated_at,
+        )
