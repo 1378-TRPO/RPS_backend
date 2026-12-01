@@ -1,6 +1,9 @@
+from datetime import time
 from functools import lru_cache
+from typing import Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,3 +39,41 @@ class AuthSettings(BaseSettings):
 @lru_cache
 def get_auth_settings() -> AuthSettings:
     return AuthSettings()
+
+
+class BookingScheduleSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="BOOKING_", env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
+
+    timezone: str = "Europe/Moscow"
+    opens_at: time = time(9)
+    closes_at: time = time(18)
+    slot_step_minutes: int = Field(default=30, gt=0, le=1440)
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ValueError, ZoneInfoNotFoundError) as error:
+            raise ValueError("An IANA timezone is required") from error
+        return value
+
+    @field_validator("opens_at", "closes_at")
+    @classmethod
+    def validate_schedule_time(cls, value: time) -> time:
+        if value.tzinfo is not None or value.second or value.microsecond:
+            raise ValueError("Use a local time with minute precision")
+        return value
+
+    @model_validator(mode="after")
+    def validate_working_hours(self) -> Self:
+        if self.opens_at >= self.closes_at:
+            raise ValueError("Opening time must be earlier than closing time")
+        return self
+
+
+@lru_cache
+def get_booking_schedule() -> BookingScheduleSettings:
+    return BookingScheduleSettings()

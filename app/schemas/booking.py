@@ -1,12 +1,35 @@
-from datetime import UTC, datetime
+import re
+from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Self
+from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+)
 
 from app.models import Booking, BookingStatus
 from app.schemas.vehicle import VehicleResponse
+
+
+def require_calendar_date(value: object) -> str:
+    if not isinstance(value, str) or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) is None:
+        raise ValueError("Use a calendar date in YYYY-MM-DD format")
+    return value
+
+
+BookingSlotDate = Annotated[date, BeforeValidator(require_calendar_date)]
+
+
+class BookingSlot(BaseModel):
+    starts_at: AwareDatetime
+    ends_at: AwareDatetime
 
 
 class BookingCreate(BaseModel):
