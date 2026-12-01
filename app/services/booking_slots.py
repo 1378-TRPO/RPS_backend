@@ -1,8 +1,9 @@
 from datetime import UTC, date, datetime, timedelta
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import column, select, values
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql import ColumnElement
 from sqlalchemy.sql.selectable import Exists
 
@@ -13,17 +14,23 @@ from app.schemas.booking import BookingSlot
 
 
 def has_booking_conflict(
-    starts_at: datetime | ColumnElement[datetime], ends_at: datetime | ColumnElement[datetime]
+    starts_at: datetime | ColumnElement[datetime],
+    ends_at: datetime | ColumnElement[datetime],
+    *,
+    mechanic_id: UUID | None = None,
+    exclude_booking_id: UUID | None = None,
 ) -> Exists:
-    return (
-        select(Booking.id)
-        .where(
-            Booking.status.in_((BookingStatus.PENDING, BookingStatus.CONFIRMED)),
-            Booking.starts_at < ends_at,
-            Booking.ends_at > starts_at,
-        )
-        .exists()
+    existing = aliased(Booking)
+    statement = select(existing.id).where(
+        existing.status.in_((BookingStatus.PENDING, BookingStatus.CONFIRMED)),
+        existing.starts_at < ends_at,
+        existing.ends_at > starts_at,
     )
+    if mechanic_id is not None:
+        statement = statement.where(existing.mechanic_id == mechanic_id)
+    if exclude_booking_id is not None:
+        statement = statement.where(existing.id != exclude_booking_id)
+    return statement.exists()
 
 
 def find_booking_slots(

@@ -15,7 +15,7 @@ from pydantic import (
 )
 
 from app.models import Booking, BookingStatus
-from app.schemas.vehicle import VehicleResponse
+from app.schemas.vehicle import VehicleResponse, VehicleSummary
 
 
 def require_calendar_date(value: object) -> str:
@@ -24,7 +24,7 @@ def require_calendar_date(value: object) -> str:
     return value
 
 
-BookingSlotDate = Annotated[date, BeforeValidator(require_calendar_date)]
+BookingDate = Annotated[date, BeforeValidator(require_calendar_date)]
 
 
 class BookingSlot(BaseModel):
@@ -100,4 +100,43 @@ class BookingResponse(BaseModel):
             mechanic_id=booking.mechanic_id,
             created_at=booking.created_at,
             updated_at=booking.updated_at,
+        )
+
+
+class BookingParticipant(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str | None
+    email: str
+
+
+class MechanicAssignment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mechanic_id: UUID
+
+
+class ManagerBookingResponse(BaseModel):
+    id: UUID
+    client: BookingParticipant
+    vehicle: VehicleSummary
+    service: BookingServiceSnapshot
+    starts_at: AwareDatetime
+    ends_at: AwareDatetime
+    status: BookingStatus
+    mechanic: BookingParticipant | None
+
+    @classmethod
+    def from_booking(cls, booking: Booking) -> Self:
+        mechanic = booking.mechanic
+        return cls(
+            id=booking.id,
+            client=BookingParticipant.model_validate(booking.client),
+            vehicle=VehicleSummary.model_validate(booking.vehicle),
+            service=BookingServiceSnapshot.model_validate(booking),
+            starts_at=booking.starts_at,
+            ends_at=booking.ends_at,
+            status=booking.status,
+            mechanic=BookingParticipant.model_validate(mechanic) if mechanic is not None else None,
         )

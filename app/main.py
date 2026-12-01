@@ -5,6 +5,7 @@ from app.api.auth import router as auth_router
 from app.api.booking_slots import router as booking_slots_router
 from app.api.bookings import router as bookings_router
 from app.api.health import router as health_router
+from app.api.manager_bookings import router as manager_bookings_router
 from app.api.manager_services import router as manager_services_router
 from app.api.services import router as services_router
 from app.api.users import router as users_router
@@ -25,6 +26,7 @@ def create_app() -> FastAPI:
     application.include_router(manager_services_router)
     application.include_router(bookings_router)
     application.include_router(booking_slots_router)
+    application.include_router(manager_bookings_router)
     return application
 
 

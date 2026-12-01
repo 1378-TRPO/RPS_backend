@@ -10,6 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 
 from app.db.base import Base
+from app.models.user import User
 from app.models.vehicle import Vehicle
 
 BOOKING_SLOT_CONSTRAINT = "bookings_slot_overlap"
@@ -70,6 +71,8 @@ class Booking(Base):
     )
 
     vehicle: Mapped[Vehicle] = relationship()
+    client: Mapped[User] = relationship(foreign_keys=[client_id])
+    mechanic: Mapped[User | None] = relationship(foreign_keys=[mechanic_id])
 
     __table_args__ = (
         CheckConstraint("ends_at > starts_at", name="positive_interval"),
