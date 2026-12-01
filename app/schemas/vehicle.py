@@ -39,7 +39,7 @@ class VehicleCreate(BaseModel):
         return value
 
 
-class VehicleResponse(BaseModel):
+class VehicleSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
@@ -47,4 +47,7 @@ class VehicleResponse(BaseModel):
     model: str
     year: int
     plate: str
+
+
+class VehicleResponse(VehicleSummary):
     created_at: datetime

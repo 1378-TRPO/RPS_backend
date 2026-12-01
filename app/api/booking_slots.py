@@ -10,7 +10,7 @@ from app.core.config import BookingScheduleSettings, get_booking_schedule
 from app.db.session import get_db
 from app.models import Service, UserRole
 from app.schemas.auth import ErrorResponse
-from app.schemas.booking import BookingSlot, BookingSlotDate
+from app.schemas.booking import BookingDate, BookingSlot
 from app.services.booking_slots import find_booking_slots
 
 router = APIRouter(
@@ -37,7 +37,7 @@ router = APIRouter(
 def list_booking_slots(
     service_id: UUID,
     slot_date: Annotated[
-        BookingSlotDate,
+        BookingDate,
         Query(alias="date", description="Дата по местному времени СТО, YYYY-MM-DD."),
     ],
     db: Annotated[Session, Depends(get_db)],
