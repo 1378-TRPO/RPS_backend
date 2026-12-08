@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from app.models import Booking, BookingStatus
+from app.schemas.invoice import InvoiceResponse
 from app.schemas.vehicle import VehicleResponse, VehicleSummary
 
 
@@ -144,10 +145,12 @@ class ManagerBookingResponse(BaseModel):
     status: BookingStatus
     mechanic: BookingParticipant | None
     manager_comment: str | None
+    invoice: InvoiceResponse | None = Field(description="Счёт за завершённую работу.")
 
     @classmethod
     def from_booking(cls, booking: Booking) -> Self:
         mechanic = booking.mechanic
+        invoice = booking.work_order.invoice if booking.work_order is not None else None
         return cls(
             id=booking.id,
             client=BookingParticipant.model_validate(booking.client),
@@ -158,4 +161,5 @@ class ManagerBookingResponse(BaseModel):
             status=booking.status,
             mechanic=BookingParticipant.model_validate(mechanic) if mechanic is not None else None,
             manager_comment=booking.manager_comment,
+            invoice=InvoiceResponse.model_validate(invoice) if invoice is not None else None,
         )

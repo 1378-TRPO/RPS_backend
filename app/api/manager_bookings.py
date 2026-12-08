@@ -10,7 +10,7 @@ from app.api.booking_dates import booking_day_bounds
 from app.api.dependencies import require_roles
 from app.core.config import BookingScheduleSettings, get_booking_schedule
 from app.db.session import get_db
-from app.models import Booking, BookingStatus, User, UserRole
+from app.models import Booking, BookingStatus, User, UserRole, WorkOrder
 from app.schemas.auth import ErrorResponse
 from app.schemas.booking import (
     BookingDate,
@@ -41,6 +41,7 @@ def manager_booking_query() -> Select[tuple[Booking]]:
         joinedload(Booking.client).load_only(User.id, User.name, User.email),
         joinedload(Booking.vehicle),
         joinedload(Booking.mechanic).load_only(User.id, User.name, User.email),
+        joinedload(Booking.work_order).joinedload(WorkOrder.invoice),
     )
 
 
@@ -55,7 +56,10 @@ def get_manager_booking(booking_id: UUID, db: Session) -> Booking:
 @router.get(
     "",
     summary="Получить список записей на обслуживание",
-    description="Фильтры по дате начала в часовом поясе СТО и по статусу можно сочетать.",
+    description=(
+        "Фильтры по дате начала в часовом поясе СТО и по статусу можно сочетать. "
+        "В завершённой работе возвращается счёт с суммой и статусом оплаты."
+    ),
 )
 def list_bookings(
     db: DBSession,

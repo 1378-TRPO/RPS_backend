@@ -14,6 +14,7 @@ from app.db.session import get_db
 from app.models import Booking, BookingStatus, User, UserRole, WorkOrder, WorkOrderStatus
 from app.schemas.auth import ErrorResponse
 from app.schemas.work_order import WorkOrderFilters, WorkOrderResponse
+from app.services.invoices import ensure_invoice
 
 router = APIRouter(
     prefix="/mechanic/work-orders",
@@ -139,4 +140,30 @@ def start_work_order(order_id: UUID, mechanic: CurrentMechanic, db: DBSession) -
     )
     result = WorkOrderResponse.from_work_order(order)
     db.commit()
+    return result
+
+
+@router.patch(
+    "/{order_id}/complete",
+    summary="Завершить работу по заказ-наряду",
+    description=(
+        "Назначенный механик переводит свой заказ из in_progress в done. "
+        "В той же транзакции создаётся один неоплаченный счёт по данным услуги на момент записи. "
+        "Повторное завершение возвращает 409."
+    ),
+    responses=TRANSITION_ERRORS,
+)
+def complete_work_order(
+    order_id: UUID, mechanic: CurrentMechanic, db: DBSession
+) -> WorkOrderResponse:
+    try:
+        order = transition_work_order(
+            db, order_id, mechanic.id, WorkOrderStatus.IN_PROGRESS, WorkOrderStatus.DONE
+        )
+        ensure_invoice(db, order)
+        result = WorkOrderResponse.from_work_order(order)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     return result
