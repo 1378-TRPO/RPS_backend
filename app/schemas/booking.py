@@ -10,6 +10,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    StringConstraints,
     field_serializer,
     field_validator,
 )
@@ -117,6 +118,22 @@ class MechanicAssignment(BaseModel):
     mechanic_id: UUID
 
 
+class ManagerCommentUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    manager_comment: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+        | None
+    ) = Field(description="Комментарий для механика. Передайте null, чтобы очистить.")
+
+    @field_validator("manager_comment")
+    @classmethod
+    def reject_null_character(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:
+            raise ValueError("NUL characters are not allowed")
+        return value
+
+
 class ManagerBookingResponse(BaseModel):
     id: UUID
     client: BookingParticipant
@@ -126,6 +143,7 @@ class ManagerBookingResponse(BaseModel):
     ends_at: AwareDatetime
     status: BookingStatus
     mechanic: BookingParticipant | None
+    manager_comment: str | None
 
     @classmethod
     def from_booking(cls, booking: Booking) -> Self:
@@ -139,4 +157,5 @@ class ManagerBookingResponse(BaseModel):
             ends_at=booking.ends_at,
             status=booking.status,
             mechanic=BookingParticipant.model_validate(mechanic) if mechanic is not None else None,
+            manager_comment=booking.manager_comment,
         )
