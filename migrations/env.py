@@ -3,9 +3,9 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import Connection, create_engine, pool
 
+from app import models  # noqa: F401 -- register tables in metadata
 from app.core.config import get_settings
 from app.db.base import Base
-from app.models import Booking, Service, User, Vehicle  # noqa: F401 -- register tables in metadata
 
 config = context.config
 if config.config_file_name is not None:

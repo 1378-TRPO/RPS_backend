@@ -1,4 +1,3 @@
-from datetime import UTC, datetime, time, timedelta
 from typing import Annotated
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -7,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import Select, select, update
 from sqlalchemy.orm import Session, joinedload
 
+from app.api.booking_dates import booking_day_bounds
 from app.api.dependencies import require_roles
 from app.core.config import BookingScheduleSettings, get_booking_schedule
 from app.db.session import get_db
@@ -16,9 +16,11 @@ from app.schemas.booking import (
     BookingDate,
     BookingParticipant,
     ManagerBookingResponse,
+    ManagerCommentUpdate,
     MechanicAssignment,
 )
 from app.services.booking_slots import has_booking_conflict
+from app.services.work_orders import ensure_work_order
 
 router = APIRouter(
     prefix="/manager/bookings",
@@ -65,23 +67,7 @@ def list_bookings(
 ) -> list[ManagerBookingResponse]:
     statement = manager_booking_query()
     if start_date is not None:
-        zone = ZoneInfo(schedule.timezone)
-        try:
-            day_start = datetime.combine(start_date, time.min, zone).astimezone(UTC)
-            day_end = datetime.combine(start_date + timedelta(days=1), time.min, zone).astimezone(
-                UTC
-            )
-        except OverflowError as error:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=[
-                    {
-                        "type": "value_error",
-                        "loc": ["query", "date"],
-                        "msg": "Date is outside the supported timezone range",
-                    }
-                ],
-            ) from error
+        day_start, day_end = booking_day_bounds(start_date, ZoneInfo(schedule.timezone))
         statement = statement.where(Booking.starts_at >= day_start, Booking.starts_at < day_end)
     if booking_status is not None:
         statement = statement.where(Booking.status == booking_status)
@@ -102,7 +88,10 @@ def list_mechanics(db: DBSession) -> list[BookingParticipant]:
 @router.patch(
     "/{booking_id}/confirm",
     summary="Подтвердить ожидающую запись",
-    description="Переводит pending в confirmed. Для остальных статусов возвращает 409.",
+    description=(
+        "Переводит pending в confirmed. Если механик уже назначен, создаёт заказ-наряд. "
+        "Для остальных статусов возвращает 409."
+    ),
     responses={
         404: {"model": ErrorResponse, "description": "Запись не найдена"},
         409: {"model": ErrorResponse, "description": "Подтвердить можно только pending"},
@@ -120,6 +109,7 @@ def confirm_booking(booking_id: UUID, db: DBSession) -> ManagerBookingResponse:
     if changed is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Only pending bookings can be confirmed")
 
+    ensure_work_order(booking)
     result = ManagerBookingResponse.from_booking(booking)
     db.commit()
     return result
@@ -131,6 +121,7 @@ def confirm_booking(booking_id: UUID, db: DBSession) -> ManagerBookingResponse:
     description=(
         "Назначает пользователя с ролью mechanic на запись pending или confirmed. "
         "Статус записи сохраняется. Повторное назначение того же механика возвращает 200. "
+        "Для подтверждённой записи создаёт заказ-наряд или сохраняет существующий при замене. "
         "Если у механика есть пересекающаяся активная запись, возвращает 409."
     ),
     responses={
@@ -176,6 +167,39 @@ def assign_mechanic(
         if booking.mechanic_id == data.mechanic_id:
             return ManagerBookingResponse.from_booking(booking)
         raise HTTPException(status.HTTP_409_CONFLICT, "Mechanic already has an overlapping booking")
+
+    ensure_work_order(booking)
+    result = ManagerBookingResponse.from_booking(booking)
+    db.commit()
+    return result
+
+
+@router.patch(
+    "/{booking_id}/comment",
+    summary="Сохранить или очистить комментарий для механика",
+    description=(
+        "Сохраняет комментарий для записи pending или confirmed. "
+        "Механик видит его в списке заказов после подтверждения и назначения. "
+        "Чтобы очистить комментарий, передайте manager_comment: null."
+    ),
+    responses={
+        404: {"model": ErrorResponse, "description": "Запись не найдена"},
+        409: {"model": ErrorResponse, "description": "Запись отменена"},
+    },
+)
+def update_booking_comment(
+    booking_id: UUID, data: ManagerCommentUpdate, db: DBSession
+) -> ManagerBookingResponse:
+    statement = (
+        update(Booking)
+        .where(Booking.id == booking_id, Booking.status.in_(ASSIGNABLE_STATUSES))
+        .values(manager_comment=data.manager_comment)
+        .returning(Booking.id)
+    )
+    changed = db.scalar(statement)
+    booking = get_manager_booking(booking_id, db)
+    if changed is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only active bookings can be commented on")
 
     result = ManagerBookingResponse.from_booking(booking)
     db.commit()

@@ -1,9 +1,10 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Numeric, Text, Uuid, func
+from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Index, Numeric, Text, Uuid, func
 from sqlalchemy.dialects.postgresql import ExcludeConstraint
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -12,6 +13,9 @@ from sqlalchemy.types import TypeDecorator
 from app.db.base import Base
 from app.models.user import User
 from app.models.vehicle import Vehicle
+
+if TYPE_CHECKING:
+    from app.models.work_order import WorkOrder
 
 BOOKING_SLOT_CONSTRAINT = "bookings_slot_overlap"
 
@@ -65,6 +69,7 @@ class Booking(Base):
         server_default=BookingStatus.PENDING.value,
     )
     mechanic_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
+    manager_comment: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), server_default=func.now(), onupdate=func.now()
@@ -73,8 +78,10 @@ class Booking(Base):
     vehicle: Mapped[Vehicle] = relationship()
     client: Mapped[User] = relationship(foreign_keys=[client_id])
     mechanic: Mapped[User | None] = relationship(foreign_keys=[mechanic_id])
+    work_order: Mapped["WorkOrder | None"] = relationship(back_populates="booking")
 
     __table_args__ = (
+        Index("ix_bookings_mechanic_id_starts_at", "mechanic_id", "starts_at"),
         CheckConstraint("ends_at > starts_at", name="positive_interval"),
         ExcludeConstraint(
             (func.tstzrange(starts_at, ends_at, "[)"), "&&"),
