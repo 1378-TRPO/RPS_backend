@@ -55,6 +55,37 @@ def test_work_order_list_requires_mechanic(
     assert client.get(ORDERS_PATH, headers=headers).status_code == (401 if role is None else 403)
 
 
+def test_only_the_assigned_mechanic_can_start_work(
+    client: TestClient, db: Session, actors: BookingActors, auth_settings: AuthSettings
+) -> None:
+    booking = seed_booking(db, actors, DAY_START, BookingStatus.CONFIRMED, actors.mechanic)
+    order = WorkOrder(booking=booking)
+    db.add(order)
+    db.flush()
+    url = f"{ORDERS_PATH}/{order.id}/start"
+    mechanic_auth = auth_headers(actors.mechanic, auth_settings)
+
+    assert client.patch(url).status_code == 401
+    for user in (actors.owner, actors.manager):
+        assert client.patch(url, headers=auth_headers(user, auth_settings)).status_code == 403
+    assert (
+        client.patch(url, headers=auth_headers(actors.other_mechanic, auth_settings)).status_code
+        == 404
+    )
+    assert client.patch(f"{ORDERS_PATH}/{uuid4()}/start", headers=mechanic_auth).status_code == 404
+
+    response = client.patch(url, headers=mechanic_auth)
+    assert response.status_code == 200
+    assert response.json()["status"] == "in_progress"
+    assert response.json()["completed_at"] is None
+    assert order.status == WorkOrderStatus.IN_PROGRESS
+    assert client.patch(url, headers=mechanic_auth).status_code == 409
+
+    booking.status = BookingStatus.CANCELLED
+    db.flush()
+    assert client.patch(url, headers=mechanic_auth).status_code == 404
+
+
 @pytest.mark.parametrize("assignment_first", [True, False])
 def test_confirmation_and_assignment_create_one_work_order(
     client: TestClient,
@@ -183,6 +214,7 @@ def test_work_order_list_uses_local_start_and_booking_snapshot(
         "starts_at": "2030-07-11T21:00:00Z",
         "ends_at": "2030-07-11T21:45:00Z",
         "status": "scheduled",
+        "completed_at": None,
         "manager_comment": None,
         "created_at": first.work_order.created_at.isoformat().replace("+00:00", "Z"),
         "updated_at": first.work_order.updated_at.isoformat().replace("+00:00", "Z"),
@@ -349,6 +381,9 @@ def test_openapi_documents_work_orders_and_comments(client: TestClient) -> None:
     assert [parameter["name"] for parameter in operation["parameters"]] == ["date"]
     assert operation["security"] == [{"HTTPBearer": []}]
     assert {"200", "401", "403", "422"} <= operation["responses"].keys()
+    operation = paths[f"{ORDERS_PATH}/{{order_id}}/start"]["patch"]
+    assert operation["security"] == [{"HTTPBearer": []}]
+    assert {"200", "401", "403", "404", "409", "422"} <= operation["responses"].keys()
     operation = paths[f"{PATH}/{{booking_id}}/comment"]["patch"]
     assert operation["security"] == [{"HTTPBearer": []}]
     assert {"200", "401", "403", "404", "409", "422"} <= operation["responses"].keys()

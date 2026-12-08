@@ -32,6 +32,7 @@ class WorkOrder(Base):
         default=WorkOrderStatus.SCHEDULED,
         server_default=WorkOrderStatus.SCHEDULED.value,
     )
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), server_default=func.now(), onupdate=func.now()
