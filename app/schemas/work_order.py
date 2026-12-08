@@ -34,6 +34,7 @@ class WorkOrderResponse(BaseModel):
     starts_at: AwareDatetime
     ends_at: AwareDatetime
     status: WorkOrderStatus
+    completed_at: AwareDatetime | None = Field(description="Момент завершения работы в UTC.")
     manager_comment: str | None
     created_at: AwareDatetime
     updated_at: AwareDatetime
@@ -51,6 +52,7 @@ class WorkOrderResponse(BaseModel):
             starts_at=booking.starts_at,
             ends_at=booking.ends_at,
             status=order.status,
+            completed_at=order.completed_at,
             manager_comment=booking.manager_comment,
             created_at=order.created_at,
             updated_at=order.updated_at,

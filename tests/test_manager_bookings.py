@@ -169,6 +169,7 @@ def test_list_bookings_filters_local_date_and_status_and_returns_minimal_fields(
             "ends_at": "2030-07-11T21:45:00Z",
             "status": "confirmed",
             "manager_comment": None,
+            "invoice": None,
             "mechanic": {
                 "id": str(actors.mechanic.id),
                 "name": actors.mechanic.name,

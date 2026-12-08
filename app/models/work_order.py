@@ -1,5 +1,6 @@
 from datetime import datetime
 from enum import StrEnum
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from sqlalchemy import Enum, ForeignKey, Uuid, func
@@ -7,6 +8,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 from app.models.booking import Booking, UTCDateTime
+
+if TYPE_CHECKING:
+    from app.models.invoice import Invoice
 
 
 class WorkOrderStatus(StrEnum):
@@ -32,9 +36,11 @@ class WorkOrder(Base):
         default=WorkOrderStatus.SCHEDULED,
         server_default=WorkOrderStatus.SCHEDULED.value,
     )
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), server_default=func.now(), onupdate=func.now()
     )
 
     booking: Mapped[Booking] = relationship(back_populates="work_order")
+    invoice: Mapped["Invoice | None"] = relationship(back_populates="work_order")
