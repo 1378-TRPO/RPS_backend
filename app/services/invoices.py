@@ -1,11 +1,12 @@
 from datetime import UTC, datetime
+from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.models import Invoice, WorkOrder, WorkOrderStatus
+from app.models import Invoice, InvoiceStatus, WorkOrder, WorkOrderStatus
 
 
 def ensure_invoice(db: Session, order: WorkOrder) -> Invoice:
@@ -32,3 +33,17 @@ def ensure_invoice(db: Session, order: WorkOrder) -> Invoice:
     if invoice is not None:
         return invoice
     return db.scalars(select(Invoice).where(Invoice.work_order_id == order.id)).one()
+
+
+def mark_invoice_paid(db: Session, invoice_id: UUID) -> Invoice | None:
+    statement = (
+        update(Invoice)
+        .where(Invoice.id == invoice_id, Invoice.status == InvoiceStatus.UNPAID)
+        .values(status=InvoiceStatus.PAID, paid_at=datetime.now(UTC))
+        .returning(Invoice)
+        .execution_options(populate_existing=True)
+    )
+    invoice = db.scalar(statement)
+    if invoice is not None:
+        return invoice
+    return db.get(Invoice, invoice_id, populate_existing=True)

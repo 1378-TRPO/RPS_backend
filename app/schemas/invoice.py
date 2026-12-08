@@ -6,6 +6,10 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_serializ
 from app.models import InvoiceStatus
 
 
+class MarkInvoicePaidRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
 class InvoiceResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -20,7 +24,7 @@ class InvoiceResponse(BaseModel):
     )
     status: InvoiceStatus
     created_at: AwareDatetime
-    paid_at: AwareDatetime | None
+    paid_at: AwareDatetime | None = Field(description="Время первой отметки об оплате в UTC.")
 
     @field_serializer("amount", when_used="json")
     def serialize_amount(self, amount: Decimal) -> str:
