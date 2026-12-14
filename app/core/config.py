@@ -1,9 +1,10 @@
 from datetime import time
+from enum import StrEnum
 from functools import lru_cache
-from typing import Self
+from typing import Annotated, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import EmailStr, Field, SecretStr, StringConstraints, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -39,6 +40,43 @@ class AuthSettings(BaseSettings):
 @lru_cache
 def get_auth_settings() -> AuthSettings:
     return AuthSettings()
+
+
+class SMTPTLSMode(StrEnum):
+    NONE = "none"
+    STARTTLS = "starttls"
+    SSL = "ssl"
+
+
+class SMTPSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="SMTP_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    host: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
+    from_address: EmailStr | None = Field(default=None, validation_alias="SMTP_FROM")
+    tls_mode: SMTPTLSMode = SMTPTLSMode.STARTTLS
+    username: SecretStr | None = Field(default=None, repr=False)
+    password: SecretStr | None = Field(default=None, repr=False)
+
+    @model_validator(mode="after")
+    def validate_smtp(self) -> Self:
+        connection_fields = (self.host, self.port, self.from_address)
+        if not any((*connection_fields, self.username, self.password)):
+            return self
+        if not all(connection_fields):
+            raise ValueError("SMTP host, port and sender address must be configured together")
+        if (self.username is None) != (self.password is None):
+            raise ValueError("SMTP authentication requires both credentials")
+        if self.username is not None and self.tls_mode == SMTPTLSMode.NONE:
+            raise ValueError("SMTP authentication requires TLS")
+        return self
 
 
 class BookingScheduleSettings(BaseSettings):

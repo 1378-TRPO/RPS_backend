@@ -2,13 +2,17 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
 from typing import Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from pydantic import ValidationError
+from pydantic_settings import SettingsError
 from sqlalchemy import Select, Update, select, update
 from sqlalchemy.orm import Session, contains_eager, joinedload
 
+from app.core.config import SMTPSettings
 from app.models import (
     Booking,
     BookingConfirmationNotification,
@@ -19,6 +23,7 @@ from app.models import (
     WorkOrderCompletionNotification,
     WorkOrderStatus,
 )
+from app.services.smtp_sender import SMTPNotificationSender
 
 logger = logging.getLogger(__name__)
 BOOKING_EMAIL_FIELDS = (
@@ -43,8 +48,23 @@ class NoopNotificationSender:
         pass
 
 
+@lru_cache
 def get_notification_sender() -> NotificationSender:
-    return NoopNotificationSender()
+    try:
+        settings = SMTPSettings()
+    except (ValidationError, SettingsError):
+        logger.warning("SMTP configuration is invalid; email sending is disabled")
+        return NoopNotificationSender()
+    if settings.host is None or settings.port is None or settings.from_address is None:
+        return NoopNotificationSender()
+    return SMTPNotificationSender(
+        host=settings.host,
+        port=settings.port,
+        from_address=settings.from_address,
+        tls_mode=settings.tls_mode,
+        username=settings.username,
+        password=settings.password,
+    )
 
 
 def booking_email_details(booking: Booking) -> str:
@@ -114,7 +134,7 @@ class BookingNotifications:
             claim,
             booking,
             render_booking_confirmation,
-            "Booking confirmation notification failed for booking %s",
+            "Booking confirmation",
             booking_id,
         )
 
@@ -142,7 +162,7 @@ class BookingNotifications:
             claim,
             order,
             render_work_order_completion,
-            "Work order completion notification failed for work order %s",
+            "Work order completion",
             work_order_id,
         )
 
@@ -151,7 +171,7 @@ class BookingNotifications:
         claim: Update,
         details: Select[tuple[T]],
         render: Callable[[T, ZoneInfo], EmailMessage],
-        failure_message: str,
+        event_name: str,
         event_id: UUID,
     ) -> None:
         """Process an event after the originating transaction has committed."""
@@ -165,6 +185,7 @@ class BookingNotifications:
                 message = render(record, ZoneInfo(self.timezone))
 
             # Commit the processing claim before calling a transport that may fail after sending.
+            logger.info("%s notification processing started for %s", event_name, event_id)
             self.sender.send(message)
         except Exception:
-            logger.warning(failure_message, event_id)
+            logger.warning("%s notification failed for %s", event_name, event_id)
