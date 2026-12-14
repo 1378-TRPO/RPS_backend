@@ -27,6 +27,7 @@ from app.schemas.booking import (
     MechanicAssignment,
 )
 from app.services.booking_slots import has_booking_conflict
+from app.services.mechanics import list_mechanic_participants
 from app.services.notifications import (
     BookingNotifications,
     NotificationSender,
@@ -94,12 +95,7 @@ def list_bookings(
 
 @router.get("/mechanics", summary="Получить список механиков для назначения")
 def list_mechanics(db: DBSession) -> list[BookingParticipant]:
-    statement = (
-        select(User.id, User.name, User.email)
-        .where(User.role == UserRole.MECHANIC)
-        .order_by(User.email, User.id)
-    )
-    return [BookingParticipant.model_validate(mechanic) for mechanic in db.execute(statement)]
+    return list_mechanic_participants(db)
 
 
 @router.patch(

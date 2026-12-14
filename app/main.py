@@ -9,6 +9,7 @@ from app.api.invoices import router as invoices_router
 from app.api.manager_bookings import router as manager_bookings_router
 from app.api.manager_invoices import router as manager_invoices_router
 from app.api.manager_services import router as manager_services_router
+from app.api.manager_workload import router as manager_workload_router
 from app.api.mechanic_work_orders import router as mechanic_work_orders_router
 from app.api.services import router as services_router
 from app.api.users import router as users_router
@@ -30,6 +31,7 @@ def create_app() -> FastAPI:
     application.include_router(bookings_router)
     application.include_router(booking_slots_router)
     application.include_router(manager_bookings_router)
+    application.include_router(manager_workload_router)
     application.include_router(invoices_router)
     application.include_router(manager_invoices_router)
     application.include_router(mechanic_work_orders_router)
