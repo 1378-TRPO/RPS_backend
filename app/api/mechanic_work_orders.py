@@ -11,10 +11,23 @@ from app.api.booking_dates import booking_day_bounds
 from app.api.dependencies import require_roles
 from app.core.config import BookingScheduleSettings, get_booking_schedule
 from app.db.session import get_db
-from app.models import Booking, BookingStatus, User, UserRole, WorkOrder, WorkOrderStatus
+from app.models import (
+    Booking,
+    BookingStatus,
+    User,
+    UserRole,
+    WorkOrder,
+    WorkOrderCompletionNotification,
+    WorkOrderStatus,
+)
 from app.schemas.auth import ErrorResponse
 from app.schemas.work_order import WorkOrderFilters, WorkOrderResponse
 from app.services.invoices import ensure_invoice
+from app.services.notifications import (
+    BookingNotifications,
+    NotificationSender,
+    get_notification_sender,
+)
 
 router = APIRouter(
     prefix="/mechanic/work-orders",
@@ -26,6 +39,8 @@ router = APIRouter(
 )
 CurrentMechanic = Annotated[User, Depends(require_roles(UserRole.MECHANIC))]
 DBSession = Annotated[Session, Depends(get_db)]
+Schedule = Annotated[BookingScheduleSettings, Depends(get_booking_schedule)]
+Sender = Annotated[NotificationSender, Depends(get_notification_sender)]
 TRANSITION_ERRORS = {
     404: {"model": ErrorResponse, "description": "Заказ-наряд недоступен текущему механику"},
     409: {"model": ErrorResponse, "description": "Переход из текущего статуса недопустим"},
@@ -108,7 +123,7 @@ def list_work_orders(
     queries: Annotated[WorkOrderFilters, Query()],
     mechanic: CurrentMechanic,
     db: DBSession,
-    schedule: Annotated[BookingScheduleSettings, Depends(get_booking_schedule)],
+    schedule: Schedule,
 ) -> list[WorkOrderResponse]:
     if queries.date == "":
         return []
@@ -149,21 +164,24 @@ def start_work_order(order_id: UUID, mechanic: CurrentMechanic, db: DBSession) -
     description=(
         "Назначенный механик переводит свой заказ из in_progress в done. "
         "В той же транзакции создаётся один неоплаченный счёт по данным услуги на момент записи. "
-        "Повторное завершение возвращает 409."
+        "После коммита формируется уведомление о готовности. В Sprint 5 работает заглушка "
+        "отправителя. Повторное завершение возвращает 409."
     ),
     responses=TRANSITION_ERRORS,
 )
 def complete_work_order(
-    order_id: UUID, mechanic: CurrentMechanic, db: DBSession
+    order_id: UUID, mechanic: CurrentMechanic, db: DBSession, schedule: Schedule, sender: Sender
 ) -> WorkOrderResponse:
     try:
         order = transition_work_order(
             db, order_id, mechanic.id, WorkOrderStatus.IN_PROGRESS, WorkOrderStatus.DONE
         )
         ensure_invoice(db, order)
+        db.add(WorkOrderCompletionNotification(work_order_id=order_id))
         result = WorkOrderResponse.from_work_order(order)
         db.commit()
     except Exception:
         db.rollback()
         raise
+    BookingNotifications(db, sender, schedule.timezone).work_order_completed(order_id)
     return result

@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, event, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from test_booking_notifications import FakeSender
+from test_booking_notifications import sender as sender
 from test_manager_bookings import (
     DAY_START,
     PATH,
@@ -25,8 +27,16 @@ from test_manager_bookings import overlapping_booking_engine as overlapping_book
 from app.core.config import AuthSettings, get_auth_settings
 from app.db.session import get_db
 from app.main import create_app
-from app.models import BookingStatus, Invoice, InvoiceStatus, WorkOrder, WorkOrderStatus
+from app.models import (
+    BookingStatus,
+    Invoice,
+    InvoiceStatus,
+    WorkOrder,
+    WorkOrderCompletionNotification,
+    WorkOrderStatus,
+)
 from app.services.invoices import ensure_invoice
+from app.services.notifications import EmailMessage, get_notification_sender
 
 ORDERS_PATH = "/mechanic/work-orders"
 
@@ -135,6 +145,7 @@ def test_failed_invoice_rolls_back_completion_and_invoice(
     job: tuple[BookingActors, WorkOrder],
     auth_settings: AuthSettings,
     monkeypatch: pytest.MonkeyPatch,
+    sender: FakeSender,
 ) -> None:
     actors, order = job
     auth = auth_headers(actors.mechanic, auth_settings)
@@ -156,8 +167,11 @@ def test_failed_invoice_rolls_back_completion_and_invoice(
     assert order.completed_at is None
     assert order.updated_at == updated_at
     assert db.scalar(select(Invoice)) is None
+    assert db.scalar(select(WorkOrderCompletionNotification)) is None
+    assert sender.messages == []
     assert client.patch(f"{base}/complete", headers=auth).status_code == 200
     assert db.scalars(select(Invoice)).one().work_order_id == order.id
+    assert len(sender.messages) == 1
 
 
 def test_invoice_storage_enforces_unique_work_order(
@@ -188,7 +202,7 @@ def test_invoice_storage_enforces_unique_work_order(
     assert db.scalars(select(Invoice.id)).all() == [invoice.id]
 
 
-def test_concurrent_completion_creates_one_invoice(
+def test_concurrent_completion_creates_one_invoice_and_notifies_after_commit(
     overlapping_booking_engine: Engine, auth_settings: AuthSettings
 ) -> None:
     engine = overlapping_booking_engine
@@ -201,6 +215,18 @@ def test_concurrent_completion_creates_one_invoice(
         order_id = order.id
     auth = auth_headers(actors.mechanic, auth_settings)
 
+    class CommittedStateSender(FakeSender):
+        def send(self, message: EmailMessage) -> None:
+            with Session(engine) as observer:
+                work_order = observer.get(WorkOrder, order_id)
+                assert work_order is not None and work_order.status == WorkOrderStatus.DONE
+                assert work_order.invoice is not None
+                notification = observer.get(WorkOrderCompletionNotification, order_id)
+                assert notification is not None and notification.processed_at is not None
+            super().send(message)
+
+    fake = CommittedStateSender()
+
     def override_db() -> Iterator[Session]:
         with Session(engine) as db:
             yield db
@@ -208,6 +234,7 @@ def test_concurrent_completion_creates_one_invoice(
     application = create_app()
     application.dependency_overrides[get_db] = override_db
     application.dependency_overrides[get_auth_settings] = lambda: auth_settings
+    application.dependency_overrides[get_notification_sender] = lambda: fake
     barrier = Barrier(2, timeout=10)
 
     def synchronize_completion(connection, cursor, statement, parameters, context, executemany):
@@ -231,6 +258,7 @@ def test_concurrent_completion_creates_one_invoice(
         invoice = db.scalars(select(Invoice)).one()
         assert invoice.work_order_id == order_id
         assert invoice.work_order.status == WorkOrderStatus.DONE
+    assert len(fake.messages) == 1
 
 
 def test_invoice_migration_backfills_done_orders_only(
