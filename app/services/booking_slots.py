@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -12,6 +13,8 @@ from app.models import Booking, BookingStatus
 from app.models.booking import UTCDateTime
 from app.schemas.booking import BookingSlot
 
+ACTIVE_BOOKING_STATUSES = (BookingStatus.PENDING, BookingStatus.CONFIRMED)
+
 
 def has_booking_conflict(
     starts_at: datetime | ColumnElement[datetime],
@@ -22,7 +25,7 @@ def has_booking_conflict(
 ) -> Exists:
     existing = aliased(Booking)
     statement = select(existing.id).where(
-        existing.status.in_((BookingStatus.PENDING, BookingStatus.CONFIRMED)),
+        existing.status.in_(ACTIVE_BOOKING_STATUSES),
         existing.starts_at < ends_at,
         existing.ends_at > starts_at,
     )
@@ -33,6 +36,19 @@ def has_booking_conflict(
     return statement.exists()
 
 
+def booking_slot_starts(
+    day: date, schedule: BookingScheduleSettings, zone: ZoneInfo
+) -> Iterator[datetime]:
+    opening = datetime.combine(day, schedule.opens_at)
+    closing = datetime.combine(day, schedule.closes_at)
+    window_minutes = (closing - opening) // timedelta(minutes=1)
+    for offset in range(0, window_minutes, schedule.slot_step_minutes):
+        local_start = opening + timedelta(minutes=offset)
+        starts_at = local_start.replace(tzinfo=zone).astimezone(UTC)
+        if starts_at.astimezone(zone).replace(tzinfo=None) == local_start:
+            yield starts_at
+
+
 def find_booking_slots(
     db: Session, day: date, duration_minutes: int, schedule: BookingScheduleSettings
 ) -> list[BookingSlot]:
@@ -41,15 +57,10 @@ def find_booking_slots(
     if day < now.astimezone(zone).date():
         return []
 
-    opening = datetime.combine(day, schedule.opens_at)
-    closing = datetime.combine(day, schedule.closes_at)
     duration = timedelta(minutes=duration_minutes)
-    window_minutes = (closing - opening) // timedelta(minutes=1)
     candidates = []
-    for offset in range(0, window_minutes, schedule.slot_step_minutes):
-        local_start = opening + timedelta(minutes=offset)
-        starts_at = local_start.replace(tzinfo=zone).astimezone(UTC)
-        if starts_at <= now or starts_at.astimezone(zone).replace(tzinfo=None) != local_start:
+    for starts_at in booking_slot_starts(day, schedule, zone):
+        if starts_at <= now:
             continue
         try:
             ends_at = (starts_at + duration).astimezone(zone)
