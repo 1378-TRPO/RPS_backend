@@ -10,7 +10,14 @@ from app.api.booking_dates import booking_day_bounds
 from app.api.dependencies import require_roles
 from app.core.config import BookingScheduleSettings, get_booking_schedule
 from app.db.session import get_db
-from app.models import Booking, BookingStatus, User, UserRole, WorkOrder
+from app.models import (
+    Booking,
+    BookingConfirmationNotification,
+    BookingStatus,
+    User,
+    UserRole,
+    WorkOrder,
+)
 from app.schemas.auth import ErrorResponse
 from app.schemas.booking import (
     BookingDate,
@@ -20,6 +27,11 @@ from app.schemas.booking import (
     MechanicAssignment,
 )
 from app.services.booking_slots import has_booking_conflict
+from app.services.notifications import (
+    BookingNotifications,
+    NotificationSender,
+    get_notification_sender,
+)
 from app.services.work_orders import ensure_work_order
 
 router = APIRouter(
@@ -33,6 +45,7 @@ router = APIRouter(
 )
 DBSession = Annotated[Session, Depends(get_db)]
 Schedule = Annotated[BookingScheduleSettings, Depends(get_booking_schedule)]
+Sender = Annotated[NotificationSender, Depends(get_notification_sender)]
 ASSIGNABLE_STATUSES = (BookingStatus.PENDING, BookingStatus.CONFIRMED)
 
 
@@ -94,14 +107,17 @@ def list_mechanics(db: DBSession) -> list[BookingParticipant]:
     summary="Подтвердить ожидающую запись",
     description=(
         "Переводит pending в confirmed. Если механик уже назначен, создаёт заказ-наряд. "
-        "Для остальных статусов возвращает 409."
+        "После фиксации статуса обрабатывает подтверждение через интерфейс уведомлений. "
+        "В Sprint 5 работает заглушка отправителя. Для остальных статусов возвращает 409."
     ),
     responses={
         404: {"model": ErrorResponse, "description": "Запись не найдена"},
         409: {"model": ErrorResponse, "description": "Подтвердить можно только pending"},
     },
 )
-def confirm_booking(booking_id: UUID, db: DBSession) -> ManagerBookingResponse:
+def confirm_booking(
+    booking_id: UUID, db: DBSession, schedule: Schedule, sender: Sender
+) -> ManagerBookingResponse:
     statement = (
         update(Booking)
         .where(Booking.id == booking_id, Booking.status == BookingStatus.PENDING)
@@ -114,8 +130,10 @@ def confirm_booking(booking_id: UUID, db: DBSession) -> ManagerBookingResponse:
         raise HTTPException(status.HTTP_409_CONFLICT, "Only pending bookings can be confirmed")
 
     ensure_work_order(booking)
+    db.add(BookingConfirmationNotification(booking_id=booking_id))
     result = ManagerBookingResponse.from_booking(booking)
     db.commit()
+    BookingNotifications(db, sender, schedule.timezone).booking_confirmed(booking_id)
     return result
 
 
