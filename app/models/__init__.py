@@ -7,6 +7,7 @@ from app.models.service import Service
 from app.models.user import User, UserRole
 from app.models.vehicle import Vehicle
 from app.models.work_order import WorkOrder, WorkOrderStatus
+from app.models.work_order_notification import WorkOrderCompletionNotification
 
 __all__ = [
     "Booking",
@@ -19,5 +20,6 @@ __all__ = [
     "UserRole",
     "Vehicle",
     "WorkOrder",
+    "WorkOrderCompletionNotification",
     "WorkOrderStatus",
 ]
